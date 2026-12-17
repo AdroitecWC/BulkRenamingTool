@@ -126,6 +126,13 @@ namespace RenaimingToolCS.Views
                 var targetPath = LicenseManager.GetLicensePath();
                 File.Copy(selectedFile, targetPath, true);
 
+                if (LicenseManager.IsDeactivatedLicenseFile())
+                {
+                    MessageBox.Show(LicenseManager.DeactivatedLicenseMessage, "License Deactivated",
+                        MessageBoxButton.OK, MessageBoxImage.Error);
+                    return;
+                }
+
                 // For node-locked licenses, write the Activated flag first
                 if (!LicenseManager.ActivateLicense())
                 {

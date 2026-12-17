@@ -28,13 +28,17 @@ namespace RenaimingToolCS.ViewModels
         InvalidLicense,     // Floating: uid/code not registered on server
         WrongProduct,       // License is for a different product
         ProductNotLicensed, // Floating: Activation Code is valid, but no tranche is loaded for this product yet
-        AmbiguousCustomer   // Floating: Activation Code matched tranches for more than one customer
+        AmbiguousCustomer,  // Floating: Activation Code matched tranches for more than one customer
+        LicenseDeactivated  // This exact .lic file was deactivated on this machine -- needs a newly generated one
     }
 
     public static class LicenseManager
     {
         private const string LicfilePwd = "Kbe@Adr";
         public const string AppProduct = "Bulk Rename";
+        public const string DeactivatedLicenseMessage =
+            "This license file was deactivated on this computer and can't be used again.\n" +
+            "Please contact Adroitec for a newly generated license file.";
         // Scoped by ToolName -- these paths used to be the literal, identical string across
         // every Adroitec tool ("...\MyTool\..."), so activating one tool with a License Key
         // would overwrite the same registry value another tool reads back, making it look
@@ -101,6 +105,8 @@ namespace RenaimingToolCS.ViewModels
             {
                 return LicenseError.CryptoError;
             }
+
+            if (IsLicenseUsed(DeactivatedMarker(data))) return LicenseError.LicenseDeactivated;
 
             try
             {
@@ -177,6 +183,8 @@ namespace RenaimingToolCS.ViewModels
             {
                 var data = ReadLicense(DecryptFile(fullPath));
 
+                if (IsLicenseUsed(DeactivatedMarker(data))) return false;
+
                 // Floating licenses are pre-activated by the server
                 if (data.TryGetValue("LicenseType", out var licType) && licType == "Floating")
                     return true;
@@ -235,6 +243,9 @@ namespace RenaimingToolCS.ViewModels
                     if (activatedUid == null && data.TryGetValue("LicenseType", out var licType) && licType == "Floating")
                         FloatingRelease();
 
+                    // Deactivating retires this exact file on this machine for good -- getting
+                    // back in takes a newly generated one (the portal's Reissue, new IssueId).
+                    MarkLicenseUsed(DeactivatedMarker(data));
                     data["Activated"] = "False";
                     EncryptToFile(SerializeLicense(data), fullPath);
                     didSomething = true;
@@ -1147,6 +1158,29 @@ namespace RenaimingToolCS.ViewModels
         {
             using var k = Registry.CurrentUser.CreateSubKey(UsedLicensesRegPath);
             k?.SetValue(id, DateTime.Now.ToString("s"));
+        }
+
+        /// <summary>
+        /// Identifies one specific issued .lic file: a hash of every field except the
+        /// ones this tool rewrites itself (Activated/Transferred), so the same file still
+        /// matches after deactivation flips its flag. A reissued file carries a new IssueId
+        /// from the portal, so it hashes differently and isn't caught by this.
+        /// </summary>
+        private static string DeactivatedMarker(Dictionary<string, string> data)
+        {
+            var body = string.Join("\n", data
+                .Where(kv => kv.Key != "Activated" && kv.Key != "Transferred")
+                .OrderBy(kv => kv.Key, StringComparer.Ordinal)
+                .Select(kv => kv.Key + ":" + kv.Value));
+            using var sha = SHA256.Create();
+            return "DEACTIVATED_LIC_" + BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(body))).Replace("-", "");
+        }
+
+        /// <summary>True if the current license file is one that was deactivated on this machine.</summary>
+        public static bool IsDeactivatedLicenseFile()
+        {
+            try { return IsLicenseUsed(DeactivatedMarker(ReadLicense(DecryptFile(GetLicensePath())))); }
+            catch { return false; }
         }
 
         // =====================================================
